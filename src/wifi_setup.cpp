@@ -587,8 +587,9 @@ void handleConnect()
 {
     touchPortal();
     String authorizationError;
-    if (!authorizeDashboardMutation(authorizationError, false)) {
-        sendApiError(403, "forbidden", authorizationError);
+    const char* errorCode = nullptr;
+    if (!authorizeDashboardMutation(authorizationError, errorCode, false)) {
+        sendApiError(403, errorCode, authorizationError);
         return;
     }
     const String ssid = httpServer.arg("ssid");
@@ -616,8 +617,9 @@ void handleForget()
 {
     touchPortal();
     String authorizationError;
-    if (!authorizeDashboardMutation(authorizationError, false)) {
-        sendApiError(403, "forbidden", authorizationError);
+    const char* errorCode = nullptr;
+    if (!authorizeDashboardMutation(authorizationError, errorCode, false)) {
+        sendApiError(403, errorCode, authorizationError);
         return;
     }
     if (!wifiSetupForgetStored()) {

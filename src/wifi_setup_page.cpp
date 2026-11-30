@@ -114,6 +114,7 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;overflow-wrap:anywhere}
     <h2>Admin password</h2>
     <p class="hint">Needed to connect to a network or to forget the saved one.</p>
     <div class="field"><label for="adminInput">Dashboard admin password</label><input id="adminInput" type="password" maxlength="64" autocomplete="off" form="connectForm"></div>
+    <div class="notice bad" id="adminNotice" role="alert" hidden></div>
   </section>
 
   <section class="card" id="pickCard">
@@ -164,6 +165,7 @@ dt{color:var(--muted)}dd{margin:0;text-align:right;overflow-wrap:anywhere}
 'use strict';
 const $ = id => document.getElementById(id);
 const FLAG = 'wd_wifi_test';
+const SESSION_KEY = 'wd_admin_session';
 const QUALITY = { excellent: 'Excellent', good: 'Good', fair: 'Fair', weak: 'Weak', very_weak: 'Very weak' };
 const MESSAGES = {
   network_not_found: 'That network was not found. Check the name and move the ESP32 closer to the router.',
@@ -175,9 +177,10 @@ const MESSAGES = {
   save_failed: 'The ESP32 connected, but it could not save the network to memory.',
   invalid_ssid: 'The network name must be 1 to 32 characters long.',
   invalid_password: 'The password must be 8 to 63 characters long.',
-  busy: 'The ESP32 is busy with another test. Wait a moment.'
+  busy: 'The ESP32 is busy with another test. Wait a moment.',
+  admin_session_expired: 'The password session ended. Enter the admin password to continue.'
 };
-const app = { token: '', passwordRequired: false, networks: [], selected: null, manual: false, status: null, scanTimer: 0, pollTimer: 0, testing: false, failures: 0 };
+const app = { token: '', passwordRequired: false, usingSession: false, networks: [], selected: null, manual: false, status: null, scanTimer: 0, pollTimer: 0, testing: false, failures: 0 };
 
 async function api(path, options, timeoutMs) {
   const controller = new AbortController();
@@ -189,6 +192,70 @@ async function api(path, options, timeoutMs) {
   } finally { clearTimeout(timer); }
 }
 
+function adminSessionToken() {
+  if (!app.token) return '';
+  let token = '';
+  try {
+    const session = JSON.parse(sessionStorage.getItem(SESSION_KEY));
+    if (session && typeof session.token === 'string' && Date.now() < Number(session.expiresAt) && session.writeToken === app.token) token = session.token;
+  } catch (error) {}
+  if (!token) dropStoredSession();
+  return token;
+}
+
+function dropStoredSession() {
+  try { sessionStorage.removeItem(SESSION_KEY); } catch (error) {}
+}
+
+function hasStoredSession() {
+  try { return Boolean(sessionStorage.getItem(SESSION_KEY)); } catch (error) { return false; }
+}
+
+function readTestFlag() {
+  try { return sessionStorage.getItem(FLAG); } catch (error) { return null; }
+}
+
+function writeTestFlag(ssid) {
+  try {
+    if (ssid) sessionStorage.setItem(FLAG, ssid); else sessionStorage.removeItem(FLAG);
+  } catch (error) {}
+}
+
+function askForAdminPassword(message, moveFocus) {
+  dropStoredSession();
+  app.usingSession = false;
+  show('adminCard', true);
+  $('adminNotice').textContent = message;
+  show('adminNotice', true);
+  if (moveFocus) $('adminInput').focus();
+}
+
+function authorization() {
+  const token = adminSessionToken();
+  if (token) return { adminSession: token };
+  if (app.passwordRequired && (app.usingSession || !$('adminInput').value)) {
+    askForAdminPassword(app.usingSession ? describe('admin_session_expired') : 'Enter the admin password.', true);
+    return null;
+  }
+  return { adminPassword: $('adminInput').value };
+}
+
+function refusalText(result, auth) {
+  const code = result.data.error;
+  if (code !== 'admin_session_expired' && code !== 'write_token_invalid') return describe(code, result.data.detail);
+  if (code === 'write_token_invalid') loadStatus();
+  if (!auth.adminSession) return describe(code, result.data.detail);
+  askForAdminPassword(describe('admin_session_expired'), true);
+  return '';
+}
+
+function renderAdminCard() {
+  const sessionToken = adminSessionToken();
+  if (app.usingSession && !sessionToken && app.passwordRequired) askForAdminPassword('The password session ended. Enter the admin password to continue.', false);
+  app.usingSession = Boolean(sessionToken);
+  show('adminCard', app.passwordRequired && !sessionToken);
+}
+
 function barsLevel(percent) { return percent >= 75 ? 4 : percent >= 50 ? 3 : percent >= 25 ? 2 : 1; }
 function setBars(el, percent) { el.className = 'bars l' + barsLevel(percent); }
 function show(id, on) { $(id).hidden = !on; }
@@ -197,7 +264,7 @@ function renderStatus(status) {
   app.status = status;
   app.token = status.security.writeToken;
   app.passwordRequired = status.security.passwordRequired;
-  show('adminCard', app.passwordRequired);
+  if (!app.testing) renderAdminCard();
   const row = $('statusRow');
   row.classList.toggle('on', status.connected);
   if (status.connected) {
@@ -305,6 +372,7 @@ function openForm(ssid, secure, manual) {
 function selectNetwork(network) { openForm(network.ssid, network.secure, false); }
 $('manualBtn').addEventListener('click', () => { $('ssidInput').value = ''; openForm('', false, true); });
 $('rescanBtn').addEventListener('click', () => scan(true));
+$('adminInput').addEventListener('input', () => show('adminNotice', false));
 $('pwToggle').addEventListener('click', () => {
   const input = $('pwInput');
   const reveal = input.type === 'password';
@@ -316,7 +384,7 @@ $('pwToggle').addEventListener('click', () => {
 function describe(code, detail) { return MESSAGES[code] || detail || 'Could not complete. Try again.'; }
 
 function showProgress(ssid) {
-  show('pickCard', false); show('formCard', false); show('resultCard', false); show('progressCard', true);
+  show('pickCard', false); show('formCard', false); show('resultCard', false); show('adminCard', false); show('progressCard', true);
   $('progressTitle').textContent = 'Testing "' + ssid + '"…';
   $('progressText').textContent = 'Looking for the network…';
 }
@@ -324,7 +392,8 @@ function showProgress(ssid) {
 function showResult(test) {
   clearTimeout(app.pollTimer);
   app.testing = false;
-  sessionStorage.removeItem(FLAG);
+  writeTestFlag('');
+  renderAdminCard();
   show('progressCard', false); show('resultCard', true);
   const head = $('resultHead');
   const ok = test.state === 'success' && test.saved;
@@ -397,13 +466,15 @@ $('connectForm').addEventListener('submit', async event => {
   if (!ssid) { error.textContent = describe('invalid_ssid'); error.hidden = false; return; }
   if (password && password.length < 8) { error.textContent = describe('invalid_password'); error.hidden = false; return; }
   if (!app.manual && app.selected.secure && !password) { error.textContent = 'Enter the network password.'; error.hidden = false; return; }
-  const body = new URLSearchParams({ ssid, password, writeToken: app.token, adminPassword: $('adminInput').value });
+  const auth = authorization();
+  if (!auth) return;
+  const body = new URLSearchParams(Object.assign({ ssid, password, writeToken: app.token }, auth));
   $('connectBtn').disabled = true;
   try {
     const result = await api('/api/wifi/connect', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body: body.toString() }, 10000);
-    if (!result.ok) { error.textContent = describe(result.data.error, result.data.detail); error.hidden = false; return; }
+    if (!result.ok) { error.textContent = refusalText(result, auth); error.hidden = !error.textContent; return; }
     app.testing = true;
-    sessionStorage.setItem(FLAG, ssid);
+    writeTestFlag(ssid);
     showProgress(ssid);
     poll();
   } catch (failure) {
@@ -418,25 +489,30 @@ $('resultAgain').addEventListener('click', () => {
 });
 
 $('forgetBtn').addEventListener('click', async () => {
+  const auth = authorization();
+  if (!auth) return;
   if (!confirm('Forget the network saved on this ESP32? It will go back to the network stored in the firmware, if there is one.')) return;
-  const body = new URLSearchParams({ writeToken: app.token, adminPassword: $('adminInput').value });
+  const body = new URLSearchParams(Object.assign({ writeToken: app.token }, auth));
   try {
     const result = await api('/api/wifi/forget', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body: body.toString() });
-    if (!result.ok) { alert(describe(result.data.error, result.data.detail)); return; }
+    if (!result.ok) { const text = refusalText(result, auth); if (text) alert(text); return; }
   } catch (error) { alert('No response from the ESP32.'); return; }
   loadStatus(); scan(true);
 });
 
 (async function init() {
+  app.usingSession = hasStoredSession();
+  app.testing = true;
   const status = await loadStatus();
-  const pending = sessionStorage.getItem(FLAG);
+  const pending = readTestFlag();
   if (status && pending && status.test.ssid === pending && (status.test.state === 'running' || status.test.state === 'success' || status.test.state === 'failed')) {
-    app.testing = true;
     if (status.test.state === 'running') { showProgress(pending); poll(); } else { showResult(status.test); }
     return;
   }
-  sessionStorage.removeItem(FLAG);
-  if (status && status.test.state === 'running') { app.testing = true; showProgress(status.test.ssid); poll(); return; }
+  writeTestFlag('');
+  if (status && status.test.state === 'running') { showProgress(status.test.ssid); poll(); return; }
+  app.testing = false;
+  if (status) renderAdminCard();
   scan(false);
   setInterval(() => { if (!app.testing && document.visibilityState === 'visible') loadStatus(); }, 5000);
 })();

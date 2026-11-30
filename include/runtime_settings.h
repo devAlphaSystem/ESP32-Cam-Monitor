@@ -18,6 +18,7 @@ struct GlobalSettings {
     uint32_t cameraAlertLedBlinkIntervalMs;
     uint32_t statusRefreshIntervalMs;
     char localHostname[LOCAL_HOSTNAME_MAX_LENGTH + 1];
+    uint8_t showDevelopmentDiagnostics;
 };
 
 struct RuntimeSettings {

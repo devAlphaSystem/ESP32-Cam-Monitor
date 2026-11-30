@@ -66,7 +66,7 @@ The flash has two firmware slots, so the dashboard can install a new version wit
 When a new version is published, a banner appears at the top of the dashboard, and Settings, Actions, Firmware shows an Update button. The ESP32 never updates by itself.
 
 1. Open Settings, Actions, and select the Update button.
-2. Read the warnings, type the admin password, and confirm.
+2. Read the warnings, type the admin password if the dialog asks for it, and confirm.
 3. The ESP32 stops talking to the cameras and closes the live video. Your browser downloads the firmware from GitHub Pages and sends it to the ESP32, and the modal shows the progress.
 4. The ESP32 checks the SHA-256 of the file, writes it to the second slot, and restarts. The page reloads by itself and shows a success message.
 
@@ -121,7 +121,7 @@ The dashboard tabs.
 
 The Settings sections.
 
-- Device. Local address, Wi-Fi selection, dashboard refresh, and the status LED. Discovery and subnet scan options are in a closed group.
+- Device. Local address, Wi-Fi selection, dashboard refresh, the status LED, and a switch that shows or hides the development diagnostics on the Camera tab. Discovery and subnet scan options are in a closed group.
 - Camera. Name and credentials for the selected camera. Snapshot timing, JPEG profile selection, RTSP port, and connection timeouts are in closed groups. These credentials do not change the camera account, and the saved password never returns to the browser. The patrol switch, the preset order, and the time until the next position for each preset are also here.
 - Monitoring. Check interval, failure and recovery thresholds, and email alerts. Startup grace and the rediscovery threshold are in a closed group.
 - Recovery. Automatic ONVIF restart, grace after restart, cooldown, counting window, and maximum restarts. All restart limits are visible.
@@ -170,6 +170,8 @@ The patrol moves the camera through the chosen presets in order, waits at each o
 ### Security
 
 The dashboard uses HTTP, without encryption, and is meant for the local network. Do not open port 80 or 81 on the router to the internet. Set an admin password under Settings, Device, Security and alerts, so that no one on your network can change settings, restart cameras, or install firmware.
+
+The option Do not ask for the password for 30 minutes gives a permission to run admin actions without the admin password. The option appears only in the confirmation dialog that asks for the admin password. While the permission is active, actions still ask for confirmation, but not for the password. The permission also covers the PTZ arrows and the Wi-Fi setup page opened from Settings. The firmware install dialog has no such option, but it does not ask for the password while the permission is active. The browser keeps the permission for this tab, so it survives a page reload. The permission ends after 30 minutes, when you select Require password again under Settings, Device, Security and alerts, or when the ESP32 restarts. Erasing the ESP32 data or changing the admin password also ends it, so those actions and Restart ESP32 do not offer the option. Turning it on in another tab or browser ends the earlier one.
 
 ## Support firmwares
 

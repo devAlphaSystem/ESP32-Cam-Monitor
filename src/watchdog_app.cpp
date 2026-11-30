@@ -659,6 +659,7 @@ void setup()
     }
 
     settingsWriteToken = makeSettingsWriteToken();
+    deviceInstanceId = makeSettingsWriteToken();
     loadRuntimeSettings();
     configureCameraAlertLed();
     updateCameraAlertLed();
@@ -729,6 +730,7 @@ void loop()
     initializeConnectedServices();
     maintainManualPtzMoves();
     maintainPtzGrant();
+    maintainAdminSession();
     if (connectedServicesInitialized || httpServerRunning)
         handleHttpClient();
     if (factoryResetRequestedAtMs != 0)

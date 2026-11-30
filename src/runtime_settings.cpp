@@ -16,6 +16,7 @@ GlobalSettings makeDefaultGlobalSettings()
     values.enableCameraAlertLed = ENABLE_CAMERA_ALERT_LED ? 1 : 0;
     values.cameraAlertLedBlinkIntervalMs = CAMERA_ALERT_LED_BLINK_INTERVAL_MS;
     values.statusRefreshIntervalMs = STATUS_REFRESH_INTERVAL_MS;
+    values.showDevelopmentDiagnostics = SHOW_DEVELOPMENT_DIAGNOSTICS ? 1 : 0;
     return values;
 }
 

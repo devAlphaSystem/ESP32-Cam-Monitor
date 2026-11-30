@@ -510,6 +510,7 @@ extern bool settingsLoadedFromNvs;
 extern uint32_t settingsRevision;
 extern uint32_t settingsWriteCount;
 extern String settingsWriteToken;
+extern String deviceInstanceId;
 extern String lastSettingsResult;
 extern AdminAction pendingAdminAction;
 extern AdminAction activeAdminAction;
@@ -689,8 +690,9 @@ void configureHttpServer();
 void startHttpServer();
 void sendJsonResponse(int statusCode, const String& json);
 void sendApiError(int statusCode, const char* code, const String& detail);
-bool authorizeDashboardMutation(String& error, bool blockDuringHealthCheck, bool blockDuringFirmwareUpdate = true);
+bool authorizeDashboardMutation(String& error, const char*& code, bool blockDuringHealthCheck, bool blockDuringFirmwareUpdate = true);
 void maintainPtzGrant();
+void maintainAdminSession();
 extern bool httpServerRunning;
 bool startMdns();
 

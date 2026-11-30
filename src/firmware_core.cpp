@@ -3,12 +3,13 @@
 
 namespace CameraWatchdog {
 
-const char FIRMWARE_VERSION[] = "0.30.0";
+const char FIRMWARE_VERSION[] = "0.31.0";
 
 constexpr char RESEND_API_URL[] = "https://api.resend.com/emails";
 constexpr char SETTINGS_NVS_NAMESPACE[] = "camcfg";
 constexpr unsigned long ESP_SNTP_REFERENCE_MAX_AGE_MS = 24UL * 60UL * 60UL * 1000UL;
 constexpr uint32_t GLOBAL_SETTINGS_MAGIC = 0x43573036UL;
+constexpr uint16_t PREVIOUS_GLOBAL_SETTINGS_SCHEMA_VERSION = 6;
 constexpr uint32_t DEVICE_SECRETS_MAGIC = 0x43575331UL;
 constexpr uint16_t DEVICE_SECRETS_SCHEMA_VERSION = 1;
 constexpr uint32_t CAMERA_RECORD_MAGIC_V7 = 0x43414D37UL;
@@ -30,6 +31,18 @@ struct GlobalSettingsBlob {
     GlobalSettings values;
     uint32_t checksum;
 };
+
+constexpr size_t PREVIOUS_GLOBAL_SETTINGS_PAYLOAD_SIZE = offsetof(GlobalSettings, showDevelopmentDiagnostics);
+
+struct PreviousGlobalSettingsBlob {
+    uint32_t magic;
+    uint16_t schemaVersion;
+    uint16_t payloadSize;
+    uint8_t values[PREVIOUS_GLOBAL_SETTINGS_PAYLOAD_SIZE];
+    uint32_t checksum;
+};
+
+static_assert(PREVIOUS_GLOBAL_SETTINGS_PAYLOAD_SIZE == offsetof(GlobalSettings, localHostname) + LOCAL_HOSTNAME_MAX_LENGTH + 1, "Fields added after schema 6 must follow localHostname");
 
 struct DeviceSecretsBlob {
     uint32_t magic;
@@ -134,6 +147,7 @@ bool settingsLoadedFromNvs = false;
 uint32_t settingsRevision = 1;
 uint32_t settingsWriteCount = 0;
 String settingsWriteToken;
+String deviceInstanceId;
 String lastSettingsResult = "Using factory values";
 AdminAction pendingAdminAction = AdminAction::None;
 AdminAction activeAdminAction = AdminAction::None;
@@ -353,7 +367,7 @@ bool validateGlobalSettings(const GlobalSettings& values, String& error)
     CHECK_SETTING_RANGE(cameraAlertLedBlinkIntervalMs, CAMERA_ALERT_LED_BLINK_INTERVAL_MIN_MS, CAMERA_ALERT_LED_BLINK_INTERVAL_MAX_MS, "LED interval out of range");
     CHECK_SETTING_RANGE(statusRefreshIntervalMs, STATUS_REFRESH_INTERVAL_MIN_MS, STATUS_REFRESH_INTERVAL_MAX_MS, "Dashboard refresh out of range");
 #undef CHECK_SETTING_RANGE
-    if (values.enableAutomaticSubnetScan > 1 || values.enableCameraAlertLed > 1) {
+    if (values.enableAutomaticSubnetScan > 1 || values.enableCameraAlertLed > 1 || values.showDevelopmentDiagnostics > 1) {
         error = "Invalid global boolean option";
         return false;
     }
@@ -1125,6 +1139,15 @@ void loadRuntimeSettings()
         const size_t size = storage.getBytesLength("global");
         if (size == sizeof(globalBlob)) {
             globalValid = storage.getBytes("global", &globalBlob, sizeof(globalBlob)) == sizeof(globalBlob) && globalBlob.magic == GLOBAL_SETTINGS_MAGIC && globalBlob.schemaVersion == RUNTIME_SETTINGS_SCHEMA_VERSION && globalBlob.payloadSize == sizeof(GlobalSettings) && globalBlob.checksum == settingsChecksum(globalBlob.values);
+            String error;
+            globalValid = globalValid && validateGlobalSettings(globalBlob.values, error);
+        } else if (size == sizeof(PreviousGlobalSettingsBlob)) {
+            PreviousGlobalSettingsBlob previousBlob{};
+            globalValid = storage.getBytes("global", &previousBlob, sizeof(previousBlob)) == sizeof(previousBlob) && previousBlob.magic == GLOBAL_SETTINGS_MAGIC && previousBlob.schemaVersion == PREVIOUS_GLOBAL_SETTINGS_SCHEMA_VERSION && previousBlob.payloadSize == PREVIOUS_GLOBAL_SETTINGS_PAYLOAD_SIZE && previousBlob.checksum == settingsChecksumBytes(previousBlob.values, sizeof(previousBlob.values));
+            if (globalValid) {
+                globalBlob.values = makeDefaultGlobalSettings();
+                memcpy(&globalBlob.values, previousBlob.values, PREVIOUS_GLOBAL_SETTINGS_PAYLOAD_SIZE);
+            }
             String error;
             globalValid = globalValid && validateGlobalSettings(globalBlob.values, error);
         }

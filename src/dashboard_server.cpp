@@ -1066,8 +1066,48 @@ bool dashboardWriteTokenValid(String& error)
     return true;
 }
 
-bool authorizeDashboardMutation(String& error, bool blockDuringHealthCheck, bool blockDuringFirmwareUpdate)
+constexpr unsigned long PTZ_GRANT_IDLE_MS = 600000UL;
+String ptzGrantToken;
+unsigned long ptzGrantUsedAtMs = 0;
+
+void maintainPtzGrant()
 {
+    if (!ptzGrantToken.isEmpty() && millis() - ptzGrantUsedAtMs >= PTZ_GRANT_IDLE_MS)
+        ptzGrantToken = String();
+}
+
+bool ptzGrantActive()
+{
+    maintainPtzGrant();
+    return !ptzGrantToken.isEmpty();
+}
+
+constexpr unsigned long ADMIN_SESSION_DURATION_MS = 30UL * 60UL * 1000UL;
+constexpr char ADMIN_SESSION_EXPIRED_TEXT[] = "The password session ended. Enter the admin password to continue.";
+String adminSessionToken;
+unsigned long adminSessionStartedAtMs = 0;
+
+void endAdminSession()
+{
+    adminSessionToken = String();
+    ptzGrantToken = String();
+}
+
+void maintainAdminSession()
+{
+    if (!adminSessionToken.isEmpty() && millis() - adminSessionStartedAtMs >= ADMIN_SESSION_DURATION_MS)
+        endAdminSession();
+}
+
+bool adminSessionValid()
+{
+    maintainAdminSession();
+    return !adminSessionToken.isEmpty() && secureTextEquals(httpServer.arg("adminSession"), adminSessionToken.c_str());
+}
+
+bool authorizeDashboardMutation(String& error, const char*& code, bool blockDuringHealthCheck, bool blockDuringFirmwareUpdate)
+{
+    code = "forbidden";
     if (blockDuringFirmwareUpdate && firmwareUpdateMaintenanceActive()) {
         error = "Firmware update in progress";
         return false;
@@ -1079,10 +1119,24 @@ bool authorizeDashboardMutation(String& error, bool blockDuringHealthCheck, bool
     }
 
     if (!dashboardWriteTokenValid(error)) {
+        code = "write_token_invalid";
         return false;
     }
 
-    if (adminPasswordConfigured() && (!httpServer.hasArg("adminPassword") || !secureTextEquals(httpServer.arg("adminPassword"), deviceSecrets.adminPassword))) {
+    if (!adminPasswordConfigured()) {
+        return true;
+    }
+
+    if (httpServer.hasArg("adminSession")) {
+        if (adminSessionValid()) {
+            return true;
+        }
+        code = "admin_session_expired";
+        error = ADMIN_SESSION_EXPIRED_TEXT;
+        return false;
+    }
+
+    if (!httpServer.hasArg("adminPassword") || !secureTextEquals(httpServer.arg("adminPassword"), deviceSecrets.adminPassword)) {
         error = "Incorrect admin password";
         return false;
     }
@@ -1100,9 +1154,9 @@ bool rejectDuringFirmwareUpdate()
     return true;
 }
 
-bool authorizeSettingsMutation(String& error)
+bool authorizeSettingsMutation(String& error, const char*& code)
 {
-    if (!authorizeDashboardMutation(error, true)) {
+    if (!authorizeDashboardMutation(error, code, true)) {
         return false;
     }
 
@@ -1401,6 +1455,7 @@ bool parseGlobalSettingsRequest(GlobalSettings& candidate, String& error)
     READ_BOOL(enableCameraAlertLed, "enableCameraAlertLed");
     READ_U32(cameraAlertLedBlinkIntervalMs, "cameraAlertLedBlinkIntervalMs", CAMERA_ALERT_LED_BLINK_INTERVAL_MIN_MS, CAMERA_ALERT_LED_BLINK_INTERVAL_MAX_MS);
     READ_U32(statusRefreshIntervalMs, "statusRefreshIntervalMs", STATUS_REFRESH_INTERVAL_MIN_MS, STATUS_REFRESH_INTERVAL_MAX_MS);
+    READ_BOOL(showDevelopmentDiagnostics, "showDevelopmentDiagnostics");
 #undef READ_BOOL
 #undef READ_U32
     return validateGlobalSettings(candidate, error);
@@ -1504,6 +1559,8 @@ String buildSettingsJson(CameraContext* ctx)
     json += adminPasswordConfigured() ? "true" : "false";
     json += ",\"writeToken\":\"";
     json += settingsWriteToken;
+    json += "\",\"instanceId\":\"";
+    json += deviceInstanceId;
     json += "\",\"cameraPasswordConfigured\":";
     json += ctx != nullptr && ctx->settings.cameraPassword[0] != '\0' ? "true" : "false";
     json += ",\"resendKeyConfigured\":";
@@ -1530,6 +1587,8 @@ String buildSettingsJson(CameraContext* ctx)
         json += globalSettings.cameraAlertLedBlinkIntervalMs;
         json += ",\"statusRefreshIntervalMs\":";
         json += globalSettings.statusRefreshIntervalMs;
+        json += ",\"showDevelopmentDiagnostics\":";
+        json += globalSettings.showDevelopmentDiagnostics;
         json += ",\"localHostname\":";
         json += '"';
         appendJsonEscaped(json, globalSettings.localHostname);
@@ -1673,8 +1732,12 @@ void handleCameraRegistry()
     json += cameraCount;
     json += ",\"uptimeSeconds\":";
     json += millis() / 1000UL;
-    json += ",\"statusRefreshIntervalMs\":";
+    json += ",\"instanceId\":\"";
+    json += deviceInstanceId;
+    json += "\",\"statusRefreshIntervalMs\":";
     json += globalSettings.statusRefreshIntervalMs;
+    json += ",\"showDevelopmentDiagnostics\":";
+    json += globalSettings.showDevelopmentDiagnostics ? "true" : "false";
     json += ",\"wifiConnected\":";
     json += WiFi.status() == WL_CONNECTED ? "true" : "false";
     json += ",\"heapFreeBytes\":";
@@ -1774,28 +1837,14 @@ bool storeCameraPtz(CameraContext& ctx, const CameraPtzSettings& candidate)
     return true;
 }
 
-constexpr unsigned long PTZ_GRANT_IDLE_MS = 600000UL;
 constexpr char PTZ_TIMEOUT_UNSUPPORTED_TEXT[] = "This camera cannot stop moving by itself, so the arrows are off.";
-String ptzGrantToken;
-unsigned long ptzGrantUsedAtMs = 0;
-
-void maintainPtzGrant()
-{
-    if (!ptzGrantToken.isEmpty() && millis() - ptzGrantUsedAtMs >= PTZ_GRANT_IDLE_MS)
-        ptzGrantToken = String();
-}
-
-bool ptzGrantActive()
-{
-    maintainPtzGrant();
-    return !ptzGrantToken.isEmpty();
-}
 
 void handleSaveSettings()
 {
     String error;
-    if (!authorizeSettingsMutation(error)) {
-        sendApiError(403, "forbidden", error);
+    const char* errorCode = nullptr;
+    if (!authorizeSettingsMutation(error, errorCode)) {
+        sendApiError(403, errorCode, error);
         return;
     }
     bool globalScope = false;
@@ -1822,11 +1871,11 @@ void handleSaveSettings()
             return;
         }
         const GlobalSettings previous = globalSettings;
-        const bool adminPasswordChanged = strcmp(deviceSecrets.adminPassword, secretsCandidate.adminPassword) != 0;
+        const bool adminPasswordReplaced = httpServer.arg("adminPasswordAction") == "replace";
         globalSettings = candidate;
         deviceSecrets = secretsCandidate;
-        if (adminPasswordChanged)
-            ptzGrantToken = String();
+        if (adminPasswordReplaced)
+            endAdminSession();
         settingsLoadedFromNvs = true;
         applyGlobalSettings(previous);
     } else {
@@ -1875,8 +1924,9 @@ void handleSaveSettings()
 void handleResetSettings()
 {
     String error;
-    if (!authorizeSettingsMutation(error)) {
-        sendApiError(403, "forbidden", error);
+    const char* errorCode = nullptr;
+    if (!authorizeSettingsMutation(error, errorCode)) {
+        sendApiError(403, errorCode, error);
         return;
     }
     bool globalScope = false;
@@ -1924,8 +1974,9 @@ void handleResetSettings()
 void handleSetCameraPatrol()
 {
     String error;
-    if (!authorizeSettingsMutation(error)) {
-        sendApiError(403, "forbidden", error);
+    const char* errorCode = nullptr;
+    if (!authorizeSettingsMutation(error, errorCode)) {
+        sendApiError(403, errorCode, error);
         return;
     }
     CameraContext* ctx = requestedCamera();
@@ -1981,8 +2032,9 @@ bool queueAdminAction(AdminAction action, uint32_t cameraId, String& error)
 void handleMergeCameras()
 {
     String error;
-    if (!authorizeSettingsMutation(error)) {
-        sendApiError(403, "forbidden", error);
+    const char* errorCode = nullptr;
+    if (!authorizeSettingsMutation(error, errorCode)) {
+        sendApiError(403, errorCode, error);
         return;
     }
     uint32_t primaryId = 0;
@@ -2016,8 +2068,9 @@ void handleMergeCameras()
 void handleForgetCamera()
 {
     String error;
-    if (!authorizeSettingsMutation(error)) {
-        sendApiError(403, "forbidden", error);
+    const char* errorCode = nullptr;
+    if (!authorizeSettingsMutation(error, errorCode)) {
+        sendApiError(403, errorCode, error);
         return;
     }
     uint32_t cameraId = 0;
@@ -2053,8 +2106,9 @@ void handleForgetCamera()
 void handleAdminAction(AdminAction action)
 {
     String error;
-    if (!authorizeSettingsMutation(error)) {
-        sendApiError(403, "forbidden", error);
+    const char* errorCode = nullptr;
+    if (!authorizeSettingsMutation(error, errorCode)) {
+        sendApiError(403, errorCode, error);
         return;
     }
     const bool individual = action == AdminAction::HealthCheck || action == AdminAction::CameraReboot || action == AdminAction::ResetRebootLimiter;
@@ -2080,9 +2134,10 @@ void handleAdminAction(AdminAction action)
 void handleClearPersistentLogs()
 {
     String authorizationError;
+    const char* errorCode = nullptr;
 
-    if (!authorizeSettingsMutation(authorizationError)) {
-        sendApiError(403, "forbidden", authorizationError);
+    if (!authorizeSettingsMutation(authorizationError, errorCode)) {
+        sendApiError(403, errorCode, authorizationError);
         return;
     }
 
@@ -2113,8 +2168,9 @@ void handleClearPersistentLogs()
 void handleFactoryReset()
 {
     String authorizationError;
-    if (!authorizeSettingsMutation(authorizationError)) {
-        sendApiError(403, "forbidden", authorizationError);
+    const char* errorCode = nullptr;
+    if (!authorizeSettingsMutation(authorizationError, errorCode)) {
+        sendApiError(403, errorCode, authorizationError);
         return;
     }
 
@@ -2135,6 +2191,7 @@ void handleFactoryReset()
 
     factoryResetRequestedAtMs = millis();
     factoryResetFailed = false;
+    endAdminSession();
     lastAdminActionResult = "Factory data reset scheduled";
     sendJsonResponse(202, "{\"ok\":true,\"message\":\"Data reset scheduled; the ESP32 will restart\"}");
 }
@@ -2146,9 +2203,10 @@ void handleGotoPtzPresetAction()
         return;
     CameraContext& ctx = *selected;
     String authorizationError;
+    const char* errorCode = nullptr;
 
-    if (!authorizeSettingsMutation(authorizationError)) {
-        sendApiError(403, "forbidden", authorizationError);
+    if (!authorizeSettingsMutation(authorizationError, errorCode)) {
+        sendApiError(403, errorCode, authorizationError);
         return;
     }
 
@@ -2187,9 +2245,14 @@ void handleGotoPtzPresetAction()
 
 void handlePtzGrant()
 {
+    if (httpServer.hasArg("adminSession")) {
+        sendApiError(422, "password_required", "The password session already allows the arrows");
+        return;
+    }
     String error;
-    if (!authorizeDashboardMutation(error, false)) {
-        sendApiError(403, "forbidden", error);
+    const char* errorCode = nullptr;
+    if (!authorizeDashboardMutation(error, errorCode, false)) {
+        sendApiError(403, errorCode, error);
         return;
     }
     if (!ptzGrantActive())
@@ -2203,6 +2266,47 @@ void handlePtzGrant()
     json += PTZ_GRANT_IDLE_MS / 1000UL;
     json += '}';
     sendJsonResponse(200, json);
+}
+
+void handleAdminSessionStart()
+{
+    if (httpServer.hasArg("adminSession")) {
+        sendApiError(422, "password_required", "Enter the admin password to start a password session");
+        return;
+    }
+    String error;
+    const char* errorCode = nullptr;
+    if (!authorizeDashboardMutation(error, errorCode, false, false)) {
+        sendApiError(403, errorCode, error);
+        return;
+    }
+    if (!adminPasswordConfigured()) {
+        sendApiError(409, "admin_password_not_set", "Set an admin password in Settings before starting a password session");
+        return;
+    }
+    endAdminSession();
+    adminSessionToken = makeSettingsWriteToken();
+    adminSessionStartedAtMs = millis();
+    String json;
+    json.reserve(96);
+    json += "{\"ok\":true,\"adminSession\":\"";
+    json += adminSessionToken;
+    json += "\",\"durationSeconds\":";
+    json += ADMIN_SESSION_DURATION_MS / 1000UL;
+    json += '}';
+    sendJsonResponse(200, json);
+}
+
+void handleAdminSessionEnd()
+{
+    String error;
+    const char* errorCode = nullptr;
+    if (!authorizeDashboardMutation(error, errorCode, false, false)) {
+        sendApiError(403, errorCode, error);
+        return;
+    }
+    endAdminSession();
+    sendJsonResponse(200, "{\"ok\":true}");
 }
 
 void handlePtzMove()
@@ -2223,12 +2327,20 @@ void handlePtzMove()
 
     String error;
     if (!dashboardWriteTokenValid(error)) {
-        sendApiError(403, "forbidden", error);
+        sendApiError(403, "write_token_invalid", error);
         return;
     }
-    if (!stopRequested && adminPasswordConfigured() && (!ptzGrantActive() || !secureTextEquals(httpServer.arg("ptzToken"), ptzGrantToken.c_str()))) {
-        sendApiError(403, "ptz_grant_required", "Confirm the admin password to move the camera");
-        return;
+    const bool sessionMove = httpServer.hasArg("adminSession");
+    if (!stopRequested && adminPasswordConfigured()) {
+        if (sessionMove) {
+            if (!adminSessionValid()) {
+                sendApiError(403, "admin_session_expired", ADMIN_SESSION_EXPIRED_TEXT);
+                return;
+            }
+        } else if (!ptzGrantActive() || !secureTextEquals(httpServer.arg("ptzToken"), ptzGrantToken.c_str())) {
+            sendApiError(403, "ptz_grant_required", "Confirm the admin password to move the camera");
+            return;
+        }
     }
 
     CameraContext* selected = requestedCamera();
@@ -2302,7 +2414,8 @@ void handlePtzMove()
             sendApiError(502, "camera_rejected", result);
         return;
     }
-    ptzGrantUsedAtMs = millis();
+    if (!sessionMove)
+        ptzGrantUsedAtMs = millis();
     String json;
     json.reserve(112);
     json += "{\"ok\":true,\"cameraId\":";
@@ -2395,9 +2508,10 @@ void appendLiveStreamJson(String& json)
 void handleFirmwareUpdatePrepare()
 {
     String error;
+    const char* errorCode = nullptr;
 
-    if (!authorizeDashboardMutation(error, true, false)) {
-        sendApiError(403, "forbidden", error);
+    if (!authorizeDashboardMutation(error, errorCode, true, false)) {
+        sendApiError(403, errorCode, error);
         return;
     }
 
@@ -2449,9 +2563,10 @@ void handleFirmwareUpdatePrepare()
 void handleFirmwareUpdateCancel()
 {
     String error;
+    const char* errorCode = nullptr;
 
-    if (!authorizeDashboardMutation(error, false, false)) {
-        sendApiError(403, "forbidden", error);
+    if (!authorizeDashboardMutation(error, errorCode, false, false)) {
+        sendApiError(403, errorCode, error);
         return;
     }
 
@@ -2668,6 +2783,8 @@ void configureHttpServer()
 
     httpServer.on("/api/ptz/grant", HTTP_POST, handlePtzGrant);
     httpServer.on("/api/ptz/move", HTTP_POST, handlePtzMove);
+    httpServer.on("/api/admin-session/start", HTTP_POST, handleAdminSessionStart);
+    httpServer.on("/api/admin-session/end", HTTP_POST, handleAdminSessionEnd);
 
     httpServer.on("/api/actions/reboot-camera", HTTP_POST, [] {
         handleAdminAction(AdminAction::CameraReboot);

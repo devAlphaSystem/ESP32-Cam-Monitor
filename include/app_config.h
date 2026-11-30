@@ -2,7 +2,7 @@
 
 #include <Arduino.h>
 
-constexpr uint16_t RUNTIME_SETTINGS_SCHEMA_VERSION = 6;
+constexpr uint16_t RUNTIME_SETTINGS_SCHEMA_VERSION = 7;
 constexpr uint16_t RUNTIME_SETTINGS_DEFAULTS_REVISION = 5;
 
 constexpr char LOCAL_HOSTNAME[] = "camera-watchdog";
@@ -158,6 +158,8 @@ constexpr uint32_t FEED_TARGET_CYCLE_MAX_MS = 30000UL;
 constexpr uint32_t STATUS_REFRESH_INTERVAL_MS = 3000UL;
 constexpr uint32_t STATUS_REFRESH_INTERVAL_MIN_MS = 1000UL;
 constexpr uint32_t STATUS_REFRESH_INTERVAL_MAX_MS = 30000UL;
+
+constexpr bool SHOW_DEVELOPMENT_DIAGNOSTICS = true;
 
 constexpr bool ENABLE_CAMERA_ALERT_LED = true;
 constexpr uint8_t CAMERA_ALERT_LED_PIN = 2;

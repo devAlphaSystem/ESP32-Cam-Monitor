@@ -311,6 +311,7 @@ body.fs-locked{overflow:hidden}
 .modal-box{width:100%;max-width:460px;max-height:calc(100dvh - 40px);overflow-y:auto;padding:24px;background:var(--surface-alt);border:1px solid var(--line-strong);border-radius:10px}
 .modal-box h3{font-size:18px}
 .modal-desc{margin:10px 0 20px;color:var(--muted);font-size:13px;line-height:1.7}
+.modal-box>.field~.field{margin-top:16px}
 .modal-actions{justify-content:flex-end;margin-top:22px}
 .update-banner{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px 16px;padding:10px 20px;background:rgba(14,165,233,.14);border-bottom:1px solid rgba(14,165,233,.32);font-size:13px}
 .update-banner.ok{background:rgba(16,185,129,.14);border-color:rgba(16,185,129,.32)}
@@ -585,7 +586,7 @@ body.fs-locked{overflow:hidden}
   </div>
 </div>
 
-<details class="dev-diagnostics">
+<details class="dev-diagnostics" id="devDiagnostics" hidden>
   <summary>Development diagnostics</summary>
   <div class="dev-body">
     <dl class="dev-list">
@@ -721,6 +722,7 @@ body.fs-locked{overflow:hidden}
           <div class="form-grid">
             <div class="field"><label for="cfgStatusRefresh">Dashboard refresh <span>1 to 30 s</span></label><input id="cfgStatusRefresh" type="number" min="1" max="30" step="0.5" required><small>Refreshes the dashboard data. Default: 3 s.</small></div>
             <div class="field"><div class="checkline"><input id="cfgLedEnabled" type="checkbox" role="switch"><label for="cfgLedEnabled"><b>Enable status LED</b><span>Blinks when Wi-Fi is disconnected, a camera is offline or recovering, or an incident is active.</span></label></div></div>
+            <div class="field"><div class="checkline"><input id="cfgDevDiagnostics" type="checkbox" role="switch"><label for="cfgDevDiagnostics"><b>Show development diagnostics</b><span>Adds a collapsed section at the bottom of the Camera tab with the probe results, discovery details, and live video statistics.</span></label></div></div>
           </div>
           </div>
         </details>
@@ -730,6 +732,7 @@ body.fs-locked{overflow:hidden}
           <div class="form-grid">
             <div class="field"><label for="cfgAdminPasswordAction">Admin password</label><select id="cfgAdminPasswordAction"><option value="keep">Keep the current password</option><option value="replace">Set or replace the password</option></select><small id="cfgAdminPasswordStatus" aria-live="polite">Waiting for the query.</small></div>
             <div class="field"><label for="cfgAdminPassword">New admin password <span>8 to 64 characters</span></label><input id="cfgAdminPassword" type="password" maxlength="64" autocomplete="new-password" disabled><small>Choose Set or replace to enter a password. It protects every change and action in the dashboard.</small></div>
+            <div class="field" id="cfgAdminSessionField" hidden><label>Password session</label><button class="btn" type="button" id="cfgAdminSessionEnd" aria-describedby="cfgAdminSessionStatus">Require password again</button><small id="cfgAdminSessionStatus"></small></div>
             <div class="field"><label for="cfgResendKeyAction">Resend API key</label><select id="cfgResendKeyAction"><option value="keep">Keep the current key</option><option value="replace">Set or replace the key</option><option value="clear">Remove the key</option></select><small id="cfgResendKeyStatus" aria-live="polite">Waiting for the query.</small></div>
             <div class="field"><label for="cfgResendKey">New Resend API key</label><input id="cfgResendKey" type="password" maxlength="96" autocomplete="new-password" placeholder="re_" disabled><small>Choose Set or replace to enter a key. It starts with re_ and is never shown again.</small></div>
             <div class="field"><label for="cfgResendFrom">Alert sender <span>up to 128 characters</span></label><input id="cfgResendFrom" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="Camera Watchdog &lt;watchdog@your-domain.com&gt;"><small>Sender address registered in Resend.</small></div>
@@ -1045,7 +1048,8 @@ body.fs-locked{overflow:hidden}
     <p class="modal-desc" id="adminConfirmDesc"></p>
     <div class="field" id="adminConfirmPhraseField" hidden><label for="adminConfirmPhrase">Type ERASE EVERYTHING to confirm</label><input id="adminConfirmPhrase" type="text" autocomplete="off" spellcheck="false"></div>
     <div class="field" id="adminConfirmPasswordField" hidden><label for="adminConfirmPassword">Admin password</label><input id="adminConfirmPassword" type="password" maxlength="96" autocomplete="current-password"></div>
-    <div class="form-result bad" id="adminConfirmError" hidden></div>
+    <div class="form-result bad" id="adminConfirmError" role="alert" hidden></div>
+    <div class="field" id="adminConfirmSessionField" hidden><div class="checkline"><input id="adminConfirmSession" type="checkbox" role="switch"><label for="adminConfirmSession"><b>Do not ask for the password for 30 minutes</b><span>Covers admin actions in this browser tab, also after a reload.</span></label></div></div>
     <div class="button-row modal-actions">
       <button class="btn" type="button" id="adminConfirmCancel">Cancel</button>
       <button class="btn primary" type="button" id="adminConfirmSubmit">Confirm</button>
@@ -1724,6 +1728,8 @@ $('mergeSubmit').addEventListener('click', () => {
       settingsBusy = false;
       setMutationControlsEnabled(Boolean(settingsWriteToken));
       updateMergeControls();
+      const focusTarget = $('mergeModal').hidden ? $('mergeOpen') : $('mergeSubmit');
+      if (document.activeElement === document.body && !focusTarget.disabled && focusTarget.getClientRects().length) focusTarget.focus();
     }
   });
 });
@@ -1779,9 +1785,11 @@ $('forgetCameraOpen').addEventListener('click', () => {
 
 async function loadCameraRegistry(signal) {
   const resetEpoch = factoryResetEpoch;
+  const generation = authorizationGeneration;
   const response = await fetch('/api/cameras', { cache: 'no-store', signal });
   if (!response.ok) throw new Error('HTTP ' + response.status);
   const payload = await response.json();
+  const restarted = generation === authorizationGeneration && noteDeviceInstance(payload.instanceId);
   updateFactoryResetState(payload, resetEpoch);
   cameraRegistry = payload.cameras || [];
   const selected = cameraRegistry.find(camera => camera.id === selectedCameraId);
@@ -1818,8 +1826,10 @@ async function loadCameraRegistry(signal) {
     }
   }
   statusRefreshIntervalMs = Number(payload.statusRefreshIntervalMs) || statusRefreshIntervalMs;
+  $('devDiagnostics').hidden = !payload.showDevelopmentDiagnostics;
   updateCameraSelector();
   renderOverview(payload);
+  if (restarted) loadSettings(true, true);
   return payload;
 }
 
@@ -1896,7 +1906,7 @@ let firmwareMutationEnabled = false;
 let settingsRequestGeneration = 0;
 let settingsDirty = false;
 let persistentLogsNextOffset = 0;
-const GLOBAL_SETTING_FIELDS = new Set(["alertEmail", "cameraAlertLedBlinkIntervalMs", "discoveryTimeoutMs", "emailRetryIntervalMs", "enableAutomaticSubnetScan", "enableCameraAlertLed", "localHostname", "rediscoveryIntervalMs", "resendFrom", "scanConnectTimeoutMs", "statusRefreshIntervalMs", "subnetScanIntervalMs", "wifiConnectTimeoutMs"]);
+const GLOBAL_SETTING_FIELDS = new Set(["alertEmail", "cameraAlertLedBlinkIntervalMs", "discoveryTimeoutMs", "emailRetryIntervalMs", "enableAutomaticSubnetScan", "enableCameraAlertLed", "localHostname", "rediscoveryIntervalMs", "resendFrom", "scanConnectTimeoutMs", "showDevelopmentDiagnostics", "statusRefreshIntervalMs", "subnetScanIntervalMs", "wifiConnectTimeoutMs"]);
 const PRESERVED_SETTING_FIELDS = ['wifiConnectTimeoutMs', 'emailRetryIntervalMs', 'cameraAlertLedBlinkIntervalMs', 'snapshotResolveRetryIntervalMs', 'snapshotFailuresBeforeReresolve'];
 let feedMinimumIntervalMs = 5000;
 let feedTargetCycleMs = 5000;
@@ -1920,6 +1930,12 @@ let factoryResetSawScheduled = false;
 let lastDeviceUptimeSeconds = null;
 let settingsWriteToken = '';
 let settingsPasswordRequired = false;
+const ADMIN_SESSION_KEY = 'wd_admin_session';
+const ADMIN_SESSION_ENDED_TEXT = 'The password session ended. Enter the admin password to continue.';
+let adminSession = null;
+let adminSessionTimer = null;
+let deviceInstanceId = '';
+let authorizationGeneration = 0;
 let ptzPresets = [];
 let ptzCatalog = {};
 let ptzControlsEnabled = false;
@@ -2829,6 +2845,7 @@ const SETTINGS_FIELDS = {
   feedMinIntervalMs: { id: 'cfgFeedMinimum', scale: 1000 },
   feedTargetCycleMs: { id: 'cfgFeedTarget', scale: 1000 },
   statusRefreshIntervalMs: { id: 'cfgStatusRefresh', scale: 1000 },
+  showDevelopmentDiagnostics: { id: 'cfgDevDiagnostics', kind: 'bool' },
   patrolEnabled: { id: 'cfgPatrolEnabled', kind: 'bool' },
   ptzInvertPan: { id: 'cfgPtzInvertPan', kind: 'bool' }
 };
@@ -2884,9 +2901,12 @@ function setPtzActionStatus(message, tone) {
   target.className = 'form-result' + (isProblem ? ' bad' : '');
 }
 
+let mutationFocusReturn = null;
+
 function setMutationControlsEnabled(enabled) {
   updateSettingsScope();
   enabled = enabled && !settingsBusy && !factoryResetPending;
+  if (!enabled && document.activeElement && document.activeElement.tagName === 'BUTTON') mutationFocusReturn = document.activeElement;
   $('settingsWifiLink').setAttribute('aria-disabled', settingsBusy || factoryResetPending ? 'true' : 'false');
   const scope = currentSettingsScope();
   const settingsReady = enabled && settingsLoaded && settingsValues
@@ -2895,6 +2915,7 @@ function setMutationControlsEnabled(enabled) {
   $('settingsReset').disabled = !settingsReady;
   $('forgetCameraOpen').disabled = !enabled || !selectedCameraId;
   $('factoryResetOpen').disabled = !enabled;
+  $('cfgAdminSessionEnd').disabled = !enabled;
   document.querySelectorAll('[data-admin-action]').forEach(button => {
     const needsCamera = ['health-check','reboot-camera','reset-reboot-limiter','reboot-all-cameras'].includes(button.dataset.adminAction);
     button.disabled = !enabled || (needsCamera && !selectedCameraId);
@@ -2907,6 +2928,11 @@ function setMutationControlsEnabled(enabled) {
   updateFirmwareControls();
   ptzPadMutationEnabled = enabled;
   syncPtzPad();
+  if (enabled && mutationFocusReturn) {
+    const target = mutationFocusReturn;
+    mutationFocusReturn = null;
+    if (document.activeElement === document.body && $('adminConfirmModal').hidden && target.isConnected && !target.disabled && target.getClientRects().length) target.focus();
+  }
 }
 
 function settingsAuthorizationReady(source) {
@@ -2961,7 +2987,8 @@ function updateSecretFields() {
 $('cfgAdminPasswordAction').addEventListener('change', updateSecretFields);
 $('cfgResendKeyAction').addEventListener('change', updateSecretFields);
 
-function populateSettings(payload) {
+function populateSettings(payload, generation, keepProblemStatus) {
+  if (generation !== authorizationGeneration) return false;
   const values = payload.values || {};
   settingsValues = { ...values };
   settingsCameraPasswordConfigured = Boolean(payload.security && payload.security.cameraPasswordConfigured);
@@ -2986,8 +3013,7 @@ function populateSettings(payload) {
     $('cfgPatrolStatus').textContent = '';
   }
 
-  settingsWriteToken = payload.security ? payload.security.writeToken || '' : '';
-  settingsPasswordRequired = Boolean(payload.security && payload.security.passwordRequired);
+  applyAuthorization(payload.security, generation);
   settingsResendKeyConfigured = Boolean(payload.security && payload.security.resendKeyConfigured);
   $('cfgAdminPasswordAction').value = 'keep';
   $('cfgAdminPassword').value = '';
@@ -3019,25 +3045,69 @@ function populateSettings(payload) {
   patrolEnabledEdited = false;
   settingsLoadedKey = payload.scope + '/' + payload.cameraId;
   setMutationControlsEnabled(true);
+  const statusFree = target => !keepProblemStatus || !(target.classList.contains('bad') || target.classList.contains('warn'));
   if (actionsSectionActive()) {
-    if (!factoryResetResult && !adminActionRefused) setAdminActionStatus('Authorization loaded. Choose an admin action.', 'ok');
+    if (!factoryResetResult && !adminActionRefused && statusFree($('adminActionStatus'))) setAdminActionStatus('Authorization loaded. Choose an admin action.', 'ok');
   } else if (activeView === 'camera') {
-    if (!ptzCatalog.command || Number(ptzCatalog.command.attempts) === 0) {
+    if ((!ptzCatalog.command || Number(ptzCatalog.command.attempts) === 0) && statusFree($('ptzActionStatus'))) {
       setPtzActionStatus('PTZ control authorized. Open the list to choose a preset.', 'ok');
     }
-  } else {
+  } else if (statusFree($('settingsFormStatus'))) {
     setSettingsStatus('Settings loaded. Changes are only saved when you click Save.', 'ok');
+  }
+  return true;
+}
+
+function noteDeviceInstance(instanceId) {
+  if (instanceId === deviceInstanceId) return false;
+  const rebooted = Boolean(deviceInstanceId);
+  deviceInstanceId = instanceId;
+  if (!rebooted) return false;
+  authorizationGeneration++;
+  setAdminSession(null);
+  if (settingsDirty) setSettingsStatus('The ESP32 restarted. Check the values before saving.', 'warn');
+  return true;
+}
+
+function applyAuthorization(security, generation) {
+  if (generation !== authorizationGeneration) return false;
+  const restarted = noteDeviceInstance(security ? security.instanceId : '');
+  settingsWriteToken = security ? security.writeToken || '' : '';
+  settingsPasswordRequired = Boolean(security && security.passwordRequired);
+  if (adminSession && adminSession.writeToken !== settingsWriteToken) setAdminSession(null);
+  return restarted;
+}
+
+async function loadAuthorization() {
+  const generation = authorizationGeneration;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DEVICE_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch('/api/settings?scope=global', { cache: 'no-store', signal: controller.signal });
+    const payload = await response.json();
+    if (!response.ok || !payload.ok) throw new Error(payload.detail || 'HTTP ' + response.status);
+    const restarted = applyAuthorization(payload.security, generation);
+    setMutationControlsEnabled(Boolean(settingsWriteToken));
+    if (restarted && !settingsDirty) loadSettings(true, true);
+  } catch (error) {
+    setSettingsStatus('Failed to load the authorization: ' + (error.name === 'AbortError' ? 'the ESP32 did not answer in time' : error.message), 'bad');
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-function loadSettings(force) {
-  if (settingsDirty) return Promise.resolve();
+function loadSettings(force, automatic, retryKeepsProblemStatus) {
+  if (settingsDirty) return force ? loadAuthorization() : Promise.resolve();
   const scope = currentSettingsScope();
   const id = scope === 'global' ? 0 : selectedCameraId;
   const key = scope + '/' + id;
   if (settingsLoading && settingsLoadPromise && settingsLoadPromise.scopeKey === key) return settingsLoadPromise;
   if (settingsLoaded && settingsLoadedKey === key && !force) return Promise.resolve();
+  const keepProblemStatus = retryKeepsProblemStatus === undefined
+    ? Boolean(automatic) && settingsLoaded && settingsLoadedKey === key
+    : retryKeepsProblemStatus;
   const generation = ++settingsRequestGeneration;
+  const bootGeneration = authorizationGeneration;
   settingsLoading = true;
   settingsLoaded = false;
   settingsLoadedKey = '';
@@ -3047,26 +3117,68 @@ function loadSettings(force) {
   settingsLoadPromise = (async () => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), DEVICE_REQUEST_TIMEOUT_MS);
+    let staleBoot = false;
     try {
       const response = await fetch('/api/settings?scope=' + scope + (id ? '&cameraId=' + id : ''), { cache: 'no-store', signal: controller.signal });
       const payload = await response.json();
       if (generation !== settingsRequestGeneration) return;
       if (!response.ok || !payload.ok) throw new Error(payload.detail || 'HTTP ' + response.status);
       if (payload.scope !== currentSettingsScope() || (payload.scope === 'camera' && payload.cameraId !== selectedCameraId)) return;
-      populateSettings(payload);
+      staleBoot = !populateSettings(payload, bootGeneration, keepProblemStatus);
     } catch (error) {
       if (generation !== settingsRequestGeneration) return;
-      setMutationControlsEnabled(false);
-      const reason = error.name === 'AbortError' ? 'the ESP32 did not answer in time' : error.message;
-      setSettingsStatus('Failed to load: ' + reason, 'bad');
-      if (actionsSectionActive()) setAdminActionStatus('Failed to load authorization: ' + reason, 'bad');
+      if (bootGeneration !== authorizationGeneration) {
+        staleBoot = true;
+      } else {
+        setMutationControlsEnabled(false);
+        const reason = error.name === 'AbortError' ? 'the ESP32 did not answer in time' : error.message;
+        setSettingsStatus('Failed to load: ' + reason, 'bad');
+        if (actionsSectionActive()) setAdminActionStatus('Failed to load authorization: ' + reason, 'bad');
+      }
     } finally {
       clearTimeout(timer);
       if (generation === settingsRequestGeneration) { settingsLoading = false; settingsLoadPromise = null; }
     }
+    if (staleBoot) await loadSettings(false, automatic, keepProblemStatus);
   })();
   settingsLoadPromise.scopeKey = key;
   return settingsLoadPromise;
+}
+
+function adminSessionActive() {
+  return Boolean(adminSession) && Date.now() < adminSession.expiresAt;
+}
+
+function storedAdminSession() {
+  try {
+    const session = JSON.parse(sessionStorage.getItem(ADMIN_SESSION_KEY));
+    if (session && typeof session.token === 'string' && session.token && Date.now() < Number(session.expiresAt)) return session;
+  } catch (_) {}
+  return null;
+}
+
+function setAdminSession(session) {
+  clearTimeout(adminSessionTimer);
+  adminSession = session;
+  adminSessionTimer = session ? setTimeout(() => setAdminSession(null), session.expiresAt - Date.now()) : null;
+  ptzGrant = { token: '', expiresAt: 0, idleMs: 0 };
+  try {
+    if (session) sessionStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(session));
+    else sessionStorage.removeItem(ADMIN_SESSION_KEY);
+  } catch (_) {}
+  const active = adminSessionActive();
+  const field = $('cfgAdminSessionField');
+  if (!active && field.contains(document.activeElement)) field.closest('details').querySelector('summary').focus();
+  field.hidden = !active;
+  $('cfgAdminSessionStatus').textContent = active
+    ? 'Admin actions in this browser tab do not ask for the password until ' + new Date(session.expiresAt).toLocaleTimeString('en-US') + '.'
+    : '';
+}
+
+function setAdminAuthorization(params, password) {
+  if (!settingsPasswordRequired) return;
+  if (adminSessionActive()) params.set('adminSession', adminSession.token);
+  else params.set('adminPassword', password || '');
 }
 
 function collectMutationParams(includeSettings, password) {
@@ -3075,9 +3187,7 @@ function collectMutationParams(includeSettings, password) {
   const scope = currentSettingsScope();
   params.set('scope', scope);
   if (selectedCameraId) params.set('cameraId', String(selectedCameraId));
-  if (settingsPasswordRequired) {
-    params.set('adminPassword', password || '');
-  }
+  setAdminAuthorization(params, password);
 
   if (includeSettings) {
     if (!settingsLoaded || !settingsValues
@@ -3137,6 +3247,11 @@ async function postForm(url, params, options) {
     const error = new Error(payload.detail || payload.message || 'HTTP ' + response.status);
     error.status = response.status;
     error.code = payload.error || '';
+    const sessionRefused = adminSession && (error.code === 'admin_session_expired'
+      ? params.get('adminSession') === adminSession.token
+      : error.code === 'write_token_invalid' && params.get('writeToken') === adminSession.writeToken);
+    if (sessionRefused) setAdminSession(null);
+    if (error.code === 'write_token_invalid') loadAuthorization();
     throw error;
   }
   return payload;
@@ -3164,7 +3279,8 @@ $('settingsForm').addEventListener('submit', event => {
   event.preventDefault();
   if (SETTINGS_TOOL_SECTIONS.has(activeSettingsSection)) return;
   if (settingsBusy || !validateSettingsForm() || !settingsAuthorizationReady('settings')) return;
-  openConfirmModal(currentSettingsScope() === 'global' ? 'Save all device settings, including advanced values.' : 'Save all settings of ' + selectedCameraName() + ', including advanced values.', password => saveSettings(password));
+  const globalScope = currentSettingsScope() === 'global';
+  openConfirmModal(globalScope ? 'Save all device settings, including advanced values.' : 'Save all settings of ' + selectedCameraName() + ', including advanced values.', password => saveSettings(password), false, '', !globalScope || $('cfgAdminPasswordAction').value !== 'replace', !globalScope);
 });
 
 async function saveSettings(password) {
@@ -3172,9 +3288,16 @@ async function saveSettings(password) {
   setMutationControlsEnabled(false);
   setSettingsStatus('Validating and saving to NVS…', 'warn');
   try {
-    const payload = await postForm('/api/settings', collectMutationParams(true, password));
+    const params = collectMutationParams(true, password);
+    const generation = authorizationGeneration;
+    const payload = await postForm('/api/settings', params);
     if (payload.scope === 'global') ptzGrant = { token: '', expiresAt: 0, idleMs: 0 };
-    populateSettings(payload);
+    if (params.get('adminPasswordAction') === 'replace') setAdminSession(null);
+    if (!populateSettings(payload, generation)) {
+      setSettingsStatus('The ESP32 restarted during the save. Check the settings and save again if needed.', 'warn');
+      loadSettings(true, true);
+      return;
+    }
     if (payload.scope === 'camera') setPatrolResult('', '');
     setSettingsStatus(
       payload.scope === 'global' ? 'Global settings saved. Address: http://' + payload.values.localHostname + '.local/' : 'Camera settings saved and applied.',
@@ -3191,9 +3314,10 @@ async function saveSettings(password) {
 
 $('settingsReset').addEventListener('click', () => {
   if (settingsBusy || !settingsAuthorizationReady('settings')) return;
-  openConfirmModal(currentSettingsScope() === 'global'
+  const globalScope = currentSettingsScope() === 'global';
+  openConfirmModal(globalScope
     ? 'Restore all device settings, including advanced values and the local address. The hostname returns to its firmware default. Camera settings, saved Wi-Fi networks, the admin password, the Resend key, the alert sender, and the alert recipient are kept.'
-    : 'Restore all settings of ' + selectedCameraName() + ', including advanced values and the patrol, while keeping its username, password, and Invert pan arrows setting.', password => resetSettings(password));
+    : 'Restore all settings of ' + selectedCameraName() + ', including advanced values and the patrol, while keeping its username, password, and Invert pan arrows setting.', password => resetSettings(password), false, '', true, !globalScope);
 });
 
 async function resetSettings(password) {
@@ -3201,8 +3325,13 @@ async function resetSettings(password) {
   setMutationControlsEnabled(false);
   setSettingsStatus('Restoring the factory values…', 'warn');
   try {
+    const generation = authorizationGeneration;
     const payload = await postForm('/api/settings/reset', collectMutationParams(false, password));
-    populateSettings(payload);
+    if (!populateSettings(payload, generation)) {
+      setSettingsStatus('The ESP32 restarted during the restore. Check the settings and restore the defaults again if needed.', 'warn');
+      loadSettings(true, true);
+      return;
+    }
     if (payload.scope === 'camera') setPatrolResult('', '');
     setSettingsStatus(
       payload.scope === 'global' ? 'Device defaults restored. Address: http://' + payload.values.localHostname + '.local/' : 'Camera defaults restored; credentials preserved.',
@@ -3218,45 +3347,76 @@ async function resetSettings(password) {
 }
 
 const ADMIN_ACTIONS = {
-  'health-check': ['/api/actions/health-check', 'Manual check requested.', false],
-  rediscover: ['/api/actions/rediscover', 'Rediscover all cameras and register any new ones found.', false],
-  'reboot-all-cameras': ['/api/actions/reboot-all-cameras', 'Restart all registered cameras, respecting the individual limits.', true],
-  'reboot-camera': ['/api/actions/reboot-camera', 'ONVIF reboot requested.', true],
-  'reset-reboot-limiter': ['/api/actions/reset-reboot-limiter', 'The reboot limiter will be reset.', true],
-  'clear-logs': ['/api/actions/clear-logs', 'All current records will be permanently removed and replaced by an audit marker.', true],
-  'reboot-esp32': ['/api/actions/reboot-esp32', 'The ESP32 will restart.', true]
+  'health-check': ['/api/actions/health-check', 'Manual check requested.'],
+  rediscover: ['/api/actions/rediscover', 'Rediscover all cameras and register any new ones found.'],
+  'reboot-all-cameras': ['/api/actions/reboot-all-cameras', 'Restart all registered cameras, respecting the individual limits.'],
+  'reboot-camera': ['/api/actions/reboot-camera', 'ONVIF reboot requested.'],
+  'reset-reboot-limiter': ['/api/actions/reset-reboot-limiter', 'The reboot limiter will be reset.'],
+  'clear-logs': ['/api/actions/clear-logs', 'All current records will be permanently removed and replaced by an audit marker.'],
+  'reboot-esp32': ['/api/actions/reboot-esp32', 'The ESP32 will restart.']
 };
 
 let pendingConfirm = null;
 let pendingConfirmTrigger = null;
 let pendingConfirmResumesFeed = false;
 let pendingConfirmPhrase = '';
+let pendingConfirmOffersSession = false;
+let pendingConfirmCameraId = 0;
+let pendingConfirmCameraScoped = false;
+let pendingConfirmGeneration = 0;
 
-function openConfirmModal(description, onConfirm, resumeFeedOnCancel, requiredPhrase) {
+function openConfirmModal(description, onConfirm, resumeFeedOnCancel, requiredPhrase, offerSession = true, cameraScoped = false) {
   pendingConfirmTrigger = document.activeElement;
   pendingConfirm = onConfirm;
   pendingConfirmResumesFeed = Boolean(resumeFeedOnCancel);
   pendingConfirmPhrase = requiredPhrase || '';
+  pendingConfirmOffersSession = offerSession;
+  pendingConfirmCameraId = selectedCameraId;
+  pendingConfirmCameraScoped = cameraScoped;
+  pendingConfirmGeneration = authorizationGeneration;
   $('adminConfirmDesc').textContent = description + ' Confirm to continue.';
   $('adminConfirmPhraseField').hidden = !pendingConfirmPhrase;
   $('adminConfirmPhrase').value = '';
-  $('adminConfirmPasswordField').hidden = !settingsPasswordRequired;
+  const passwordNeeded = settingsPasswordRequired && !adminSessionActive();
+  $('adminConfirmPasswordField').hidden = !passwordNeeded;
   $('adminConfirmPassword').value = '';
+  $('adminConfirmSessionField').hidden = !passwordNeeded || !offerSession;
+  $('adminConfirmSession').checked = false;
   $('adminConfirmError').hidden = true;
+  $('adminConfirmSubmit').disabled = false;
   $('adminConfirmModal').hidden = false;
-  (pendingConfirmPhrase ? $('adminConfirmPhrase') : settingsPasswordRequired ? $('adminConfirmPassword') : $('adminConfirmSubmit')).focus();
+  (pendingConfirmPhrase ? $('adminConfirmPhrase') : passwordNeeded ? $('adminConfirmPassword') : $('adminConfirmSubmit')).focus();
 }
 
 function closeConfirmModal(resumePausedFeed) {
   const shouldResumeFeed = Boolean(resumePausedFeed && pendingConfirmResumesFeed);
   const trigger = pendingConfirmTrigger;
   $('adminConfirmModal').hidden = true;
+  $('adminConfirmPassword').value = '';
   pendingConfirm = null;
   pendingConfirmTrigger = null;
   pendingConfirmResumesFeed = false;
   pendingConfirmPhrase = '';
   if (shouldResumeFeed) resumeFeedAfterPtz(0);
   if (trigger && trigger.isConnected && !trigger.disabled && trigger.getClientRects().length) trigger.focus();
+}
+
+function confirmationStillValid() {
+  const reason = authorizationGeneration !== pendingConfirmGeneration
+    ? 'The ESP32 restarted since this window opened. Cancel and try again.'
+    : pendingConfirmCameraScoped && selectedCameraId !== pendingConfirmCameraId
+      ? 'The selected camera changed since this window opened. Cancel and try again.'
+      : '';
+  if (!reason) return true;
+  $('adminConfirmPassword').value = '';
+  if (adminSessionActive()) {
+    $('adminConfirmPasswordField').hidden = true;
+    $('adminConfirmSessionField').hidden = true;
+  }
+  $('adminConfirmError').textContent = reason;
+  $('adminConfirmError').hidden = false;
+  $('adminConfirmCancel').focus();
+  return false;
 }
 
 async function executeAdminAction(action, password) {
@@ -3283,7 +3443,7 @@ document.querySelectorAll('[data-admin-action]').forEach(button => {
     const action = ADMIN_ACTIONS[button.dataset.adminAction];
     if (!action || settingsBusy || !settingsAuthorizationReady('actions')) return;
     const individual = ['health-check','reboot-camera','reset-reboot-limiter'].includes(button.dataset.adminAction);
-    openConfirmModal(action[1] + (individual ? '\nCamera: ' + selectedCameraName() : '\nScope: global.'), password => executeAdminAction(action, password));
+    openConfirmModal(action[1] + (individual ? '\nCamera: ' + selectedCameraName() + '.' : '\nScope: global.'), password => executeAdminAction(action, password), false, '', button.dataset.adminAction !== 'reboot-esp32', individual);
   });
 });
 
@@ -3296,6 +3456,7 @@ async function executeFactoryReset(password) {
     const params = collectMutationParams(false, password);
     params.set('confirmReset', 'ERASE EVERYTHING');
     const payload = await postForm('/api/actions/factory-reset', params);
+    setAdminSession(null);
     factoryResetEpoch++;
     factoryResetAcceptedAt = Date.now();
     factoryResetUptimeAtAcceptance = lastDeviceUptimeSeconds;
@@ -3322,7 +3483,8 @@ $('factoryResetOpen').addEventListener('click', () => {
     'The ESP32 will permanently erase all camera registrations, saved settings, the admin password, the Resend key, the alert email, Wi-Fi networks saved from the dashboard, and logs, and then restart. The firmware and the Wi-Fi network built into it, if any, stay. Without a built-in Wi-Fi network, the dashboard stays unreachable after the restart until you join the ESP32 setup network (Camera-Watchdog followed by four characters) and choose a Wi-Fi network again. Active cameras can be discovered again after the restart.',
     password => executeFactoryReset(password),
     false,
-    'ERASE EVERYTHING'
+    'ERASE EVERYTHING',
+    false
   );
 });
 
@@ -3343,9 +3505,9 @@ async function executePtzPreset(presetToken, password) {
   pauseFeedForPtz();
   setPtzActionStatus('Sending preset ' + presetToken + ' to the camera…', 'warn');
   try {
-    await waitForFeedIdle();
     const params = collectMutationParams(false, password);
     params.set('presetToken', presetToken);
+    await waitForFeedIdle();
     const payload = await postForm('/api/actions/goto-ptz-preset', params);
     commandQueued = true;
     setPtzActionStatus(payload.message || 'PTZ movement queued.', 'ok');
@@ -3354,6 +3516,7 @@ async function executePtzPreset(presetToken, password) {
   } finally {
     settingsBusy = false;
     setMutationControlsEnabled(Boolean(settingsWriteToken));
+    if (document.activeElement === document.body && !$('ptzMenuButton').disabled) $('ptzMenuButton').focus();
     if (commandQueued) await refreshPtzCommandResult(previousAttempts);
     resumeFeedAfterPtz(250);
   }
@@ -3463,6 +3626,9 @@ $('ptzPresetList').addEventListener('click', event => {
   openConfirmModal(
     'Move the camera to ' + presetLabel + '.',
     password => executePtzPreset(presetToken, password),
+    true,
+    '',
+    true,
     true
   );
 });
@@ -3506,24 +3672,95 @@ $('adminConfirmPhrase').addEventListener('keydown', event => {
     $('adminConfirmSubmit').click();
   }
 });
-$('adminConfirmSubmit').addEventListener('click', () => {
-  if (!pendingConfirm) return;
+async function startAdminSession(password) {
+  const writeToken = settingsWriteToken;
+  const generation = authorizationGeneration;
+  const params = new URLSearchParams();
+  params.set('writeToken', writeToken);
+  params.set('adminPassword', password);
+  const startedAt = Date.now();
+  const payload = await postDeviceForm('/api/admin-session/start', params);
+  if (generation !== authorizationGeneration) throw new Error('The ESP32 restarted. Enter the admin password again.');
+  if (!payload.adminSession) throw new Error('The ESP32 did not return the password session. Try again.');
+  return { token: String(payload.adminSession), expiresAt: startedAt + Number(payload.durationSeconds) * 1000, writeToken };
+}
+
+$('adminConfirmSubmit').addEventListener('click', async () => {
+  if (!pendingConfirm || !confirmationStillValid()) return;
   if (pendingConfirmPhrase && $('adminConfirmPhrase').value !== pendingConfirmPhrase) {
     $('adminConfirmError').textContent = 'Type ERASE EVERYTHING exactly as shown to continue.';
     $('adminConfirmError').hidden = false;
     $('adminConfirmPhrase').focus();
     return;
   }
-  const password = $('adminConfirmPassword').value;
-  if (settingsPasswordRequired && !password) {
-    $('adminConfirmError').textContent = 'Enter the admin password before continuing.';
+  const passwordNeeded = settingsPasswordRequired && !adminSessionActive();
+  const password = passwordNeeded ? $('adminConfirmPassword').value : '';
+  if (passwordNeeded && !password) {
+    const sessionEnded = $('adminConfirmPasswordField').hidden;
+    $('adminConfirmPasswordField').hidden = false;
+    $('adminConfirmSessionField').hidden = !pendingConfirmOffersSession;
+    $('adminConfirmError').textContent = sessionEnded
+      ? 'The password session ended. Enter the admin password to continue.'
+      : 'Enter the admin password before continuing.';
     $('adminConfirmError').hidden = false;
     $('adminConfirmPassword').focus();
     return;
   }
   const action = pendingConfirm;
+  if (passwordNeeded && pendingConfirmOffersSession && $('adminConfirmSession').checked) {
+    let session;
+    $('adminConfirmSubmit').disabled = true;
+    try {
+      session = await startAdminSession(password);
+    } catch (error) {
+      if (pendingConfirm === action && confirmationStillValid()) {
+        $('adminConfirmError').textContent = error.name === 'AbortError' ? 'The ESP32 did not answer in time. Try again.'
+          : error instanceof TypeError ? 'The ESP32 could not be reached. Check the connection and try again.'
+          : error.code === 'write_token_invalid' ? 'The ESP32 restarted since this window opened. Cancel and try again.' : error.message;
+        $('adminConfirmError').hidden = false;
+        $('adminConfirmPassword').value = '';
+        $('adminConfirmPassword').focus();
+      }
+      return;
+    } finally {
+      if (pendingConfirm === action) $('adminConfirmSubmit').disabled = false;
+    }
+    if (pendingConfirm !== action) {
+      ptzGrant = { token: '', expiresAt: 0, idleMs: 0 };
+      const params = new URLSearchParams();
+      params.set('writeToken', session.writeToken);
+      params.set('adminSession', session.token);
+      postDeviceForm('/api/admin-session/end', params).catch(() => {});
+      return;
+    }
+    setAdminSession(session);
+  }
+  if (!confirmationStillValid()) return;
   closeConfirmModal(false);
   action(password);
+});
+
+$('cfgAdminSessionEnd').addEventListener('click', async () => {
+  if (settingsBusy || !adminSessionActive()) return;
+  const button = $('cfgAdminSessionEnd');
+  let ended = true;
+  settingsBusy = true;
+  setMutationControlsEnabled(false);
+  setSettingsStatus('Ending the password session…', 'warn');
+  try {
+    await postDeviceForm('/api/admin-session/end', collectMutationParams(false, ''));
+  } catch (error) {
+    ended = error.code === 'admin_session_expired' || error.code === 'write_token_invalid';
+    if (!ended) setSettingsStatus('Could not end the password session: ' + (error.name === 'AbortError' ? 'the ESP32 did not answer in time' : error.message), 'bad');
+  } finally {
+    settingsBusy = false;
+    setMutationControlsEnabled(Boolean(settingsWriteToken));
+  }
+  if (ended) {
+    setAdminSession(null);
+    setSettingsStatus('Password session ended. Admin actions ask for the password again.', 'ok');
+  }
+  if (document.activeElement === document.body) (ended ? button.closest('details').querySelector('summary') : button).focus();
 });
 
 function ptzUnavailableReason(onvif) {
@@ -3898,7 +4135,7 @@ $('patrolSwitch').addEventListener('click', event => {
   openConfirmModal(enable
     ? 'Turn on the patrol for ' + camera.name + '. The camera moves through ' + plural(Number(patrolStatus.presetCount), 'preset', 'presets') + '; one round takes ' + duration(Number(patrolStatus.cycleMs) / 1000) + '. It repeats until the patrol is turned off.'
     : 'Turn off the patrol for ' + camera.name + '. The camera stays where it is.',
-  password => executePatrolToggle(camera, enable, password));
+  password => executePatrolToggle(camera, enable, password), false, '', true, true);
 });
 
 function render(d) {
@@ -4909,7 +5146,7 @@ function syncPtzPad() {
 }
 
 function ptzGrantNeeded() {
-  return settingsPasswordRequired && !(ptzGrant.token && Date.now() < ptzGrant.expiresAt);
+  return settingsPasswordRequired && !adminSessionActive() && !(ptzGrant.token && Date.now() < ptzGrant.expiresAt);
 }
 
 function postPtzForm(url, params, keepalive) {
@@ -4923,7 +5160,10 @@ function postPtzMove(direction, cameraId, keepalive) {
   params.set('writeToken', settingsWriteToken);
   params.set('cameraId', String(cameraId));
   params.set('direction', direction);
-  if (direction !== 'stop' && ptzGrant.token) params.set('ptzToken', ptzGrant.token);
+  if (direction !== 'stop') {
+    if (adminSessionActive()) params.set('adminSession', adminSession.token);
+    else if (ptzGrant.token) params.set('ptzToken', ptzGrant.token);
+  }
   return postPtzForm('/api/ptz/move', params, keepalive);
 }
 
@@ -4932,7 +5172,7 @@ function ptzErrorDetail(error) {
 }
 
 function reportPtzMoveError(error) {
-  if (error.code === 'ptz_grant_required') {
+  if (error.code === 'ptz_grant_required' || error.code === 'admin_session_expired') {
     ptzGrant = { token: '', expiresAt: 0, idleMs: 0 };
     setPtzPadStatus('Confirm the admin password again to move the camera.', 'warn');
     loadSettings(true);
@@ -4941,7 +5181,7 @@ function reportPtzMoveError(error) {
   } else if (error.status === 403) {
     ptzGrant = { token: '', expiresAt: 0, idleMs: 0 };
     setPtzPadStatus('Movement refused: ' + error.message, 'bad');
-    loadSettings(true);
+    if (error.code !== 'write_token_invalid') loadSettings(true);
   } else {
     setPtzPadStatus('Movement refused: ' + ptzErrorDetail(error), 'bad');
   }
@@ -4957,6 +5197,7 @@ function schedulePtzRenewal() {
 async function sendPtzRequest(direction) {
   const cameraId = ptzMotion.cameraId;
   const generation = ptzMotion.generation;
+  const sessionMove = adminSessionActive();
   ptzMotion.inFlight = true;
   try {
     const payload = await postPtzMove(direction, cameraId, false);
@@ -4967,7 +5208,7 @@ async function sendPtzRequest(direction) {
     } else {
       ptzMotion.moving = true;
       ptzMotion.renewMs = Math.max(200, Math.floor(Number(payload.leaseMs) / 3));
-      if (ptzGrant.token) ptzGrant.expiresAt = Date.now() + ptzGrant.idleMs;
+      if (ptzGrant.token && !sessionMove) ptzGrant.expiresAt = Date.now() + ptzGrant.idleMs;
       if (ptzMotion.wanted === direction) {
         setPtzPadStatus('', '');
         schedulePtzRenewal();
@@ -5039,9 +5280,11 @@ async function requestPtzGrant(password, button) {
   settingsBusy = true;
   setMutationControlsEnabled(false);
   try {
-    const payload = await postPtzForm('/api/ptz/grant', collectMutationParams(false, password), false);
-    const idleMs = Number(payload.idleSeconds) * 1000;
-    ptzGrant = { token: String(payload.ptzToken || ''), expiresAt: Date.now() + idleMs, idleMs };
+    if (!adminSessionActive()) {
+      const payload = await postPtzForm('/api/ptz/grant', collectMutationParams(false, password), false);
+      const idleMs = Number(payload.idleSeconds) * 1000;
+      ptzGrant = { token: String(payload.ptzToken || ''), expiresAt: Date.now() + idleMs, idleMs };
+    }
     setPtzPadStatus('Press and hold an arrow to move the camera.', '');
     refresh();
   } catch (error) {
@@ -5062,7 +5305,7 @@ async function openPtzGrantDialog(button) {
       return;
     }
   }
-  openConfirmModal('Allow the arrow buttons on the video to move the cameras from this page. The permission ends after 10 minutes without a move.', password => requestPtzGrant(password, button));
+  openConfirmModal('Allow the arrow buttons on the video to move the cameras from this page. The permission ends after 10 minutes without a move. With the option below, it ends after 30 minutes instead.', password => requestPtzGrant(password, button));
 }
 
 ptzPad.addEventListener('pointerdown', event => {
@@ -5311,7 +5554,7 @@ const UPDATE_MANIFEST_TIMEOUT_MS = 15000;
 const UPDATE_RESTART_TIMEOUT_MS = 120000;
 const DEVICE_REQUEST_TIMEOUT_MS = 15000;
 
-async function postUpdateControl(url, params) {
+async function postDeviceForm(url, params) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), DEVICE_REQUEST_TIMEOUT_MS);
   try {
@@ -5459,7 +5702,7 @@ async function resumeAfterUnfinishedUpdate(password) {
   setMutationControlsEnabled(false);
   setAdminActionStatus('Resuming monitoring…', 'warn');
   try {
-    await postUpdateControl('/api/update/cancel', collectMutationParams(false, password));
+    await postDeviceForm('/api/update/cancel', collectMutationParams(false, password));
     deviceUpdateInProgress = false;
     setAdminActionStatus('Monitoring resumed.', 'ok');
     setTimeout(refresh, 300);
@@ -5504,7 +5747,8 @@ function openFirmwareUpdateModal() {
   $('firmwareUpdateMeter').className = '';
   $('firmwareUpdateMeter').style.width = '0';
   $('firmwareUpdateMeter').setAttribute('aria-valuenow', '0');
-  $('firmwareUpdatePasswordField').hidden = false;
+  const passwordNeeded = settingsPasswordRequired && !adminSessionActive();
+  $('firmwareUpdatePasswordField').hidden = !passwordNeeded;
   $('firmwareUpdatePassword').value = '';
   $('firmwareUpdateError').hidden = true;
   $('firmwareUpdateConfirm').textContent = 'Install update';
@@ -5512,17 +5756,17 @@ function openFirmwareUpdateModal() {
   $('firmwareUpdateCancel').textContent = 'Cancel';
   $('firmwareUpdateCancel').disabled = false;
   if (!settingsPasswordRequired) {
-    $('firmwareUpdatePasswordField').hidden = true;
     $('firmwareUpdateConfirm').disabled = true;
     showUpdateError('Set an admin password in Settings, Device, before installing firmware.');
   }
   $('firmwareUpdateModal').hidden = false;
-  (settingsPasswordRequired ? $('firmwareUpdatePassword') : $('firmwareUpdateCancel')).focus();
+  (passwordNeeded ? $('firmwareUpdatePassword') : settingsPasswordRequired ? $('firmwareUpdateConfirm') : $('firmwareUpdateCancel')).focus();
 }
 
 function closeFirmwareUpdateModal() {
   if (firmwareUpdateRunning) return;
   $('firmwareUpdateModal').hidden = true;
+  $('firmwareUpdatePassword').value = '';
   const trigger = firmwareUpdateTrigger;
   firmwareUpdateTrigger = null;
   if (trigger && trigger.isConnected && !trigger.disabled && trigger.getClientRects().length) trigger.focus();
@@ -5662,6 +5906,7 @@ async function waitForFirmwareRestart(expectedVersion, previousVersion) {
 
 async function installFirmwareUpdate(password) {
   let info = firmwareUpdateInfo;
+  const sessionUsed = adminSessionActive();
   const shownVersion = info.version;
   const previousVersion = currentFirmwareVersion;
   let prepared = false;
@@ -5688,13 +5933,14 @@ async function installFirmwareUpdate(password) {
     }
     showUpdateProgress('Pausing the cameras and preparing the ESP32…', null, 2, 0);
     await loadSettings(true);
+    if (settingsPasswordRequired && !password && !adminSessionActive()) throw new Error(ADMIN_SESSION_ENDED_TEXT);
     const params = new URLSearchParams();
     params.set('writeToken', settingsWriteToken);
-    params.set('adminPassword', password);
+    setAdminAuthorization(params, password);
     params.set('sha256', info.sha256);
     let grant;
     try {
-      grant = await postUpdateControl('/api/update/prepare', params);
+      grant = await postDeviceForm('/api/update/prepare', params);
     } catch (error) {
       if (!(error instanceof TypeError) && error.name !== 'AbortError') throw error;
       prepareLost = true;
@@ -5735,11 +5981,11 @@ async function installFirmwareUpdate(password) {
   } catch (error) {
     $('firmwareUpdateMeter').className = 'bad';
     $('firmwareUpdateStage').textContent = 'The update did not finish.';
-    let message = error.message;
+    let message = !password && (error.code === 'admin_session_expired' || error.code === 'write_token_invalid') ? ADMIN_SESSION_ENDED_TEXT : error.message;
     if (!/[.!?]$/.test(message)) message += '.';
     if ((prepared && !uploaded) || prepareLost) {
       try {
-        await postUpdateControl('/api/update/cancel', collectMutationParams(false, password));
+        await postDeviceForm('/api/update/cancel', collectMutationParams(false, password));
         message += ' Monitoring resumed.';
       } catch (_) {
         message += prepared
@@ -5749,13 +5995,14 @@ async function installFirmwareUpdate(password) {
     }
     showUpdateError(message);
   }
-  $('firmwareUpdatePasswordField').hidden = false;
+  const sessionEnded = sessionUsed && !adminSessionActive();
+  $('firmwareUpdatePasswordField').hidden = adminSessionActive();
   $('firmwareUpdatePassword').value = '';
   $('firmwareUpdateConfirm').textContent = 'Try again';
   $('firmwareUpdateConfirm').disabled = false;
   $('firmwareUpdateCancel').textContent = 'Close';
   $('firmwareUpdateCancel').disabled = false;
-  $('firmwareUpdateConfirm').focus();
+  (sessionEnded ? $('firmwareUpdatePassword') : $('firmwareUpdateConfirm')).focus();
   settingsBusy = false;
   setMutationControlsEnabled(Boolean(settingsWriteToken));
   resumeDashboardAfterUpdate();
@@ -5771,8 +6018,10 @@ $('firmwareUpdateConfirm').addEventListener('click', () => {
     return;
   }
   const password = $('firmwareUpdatePassword').value;
-  if (!password) {
-    showUpdateError('Enter the admin password to continue.');
+  if (!password && !adminSessionActive()) {
+    const sessionEnded = $('firmwareUpdatePasswordField').hidden;
+    $('firmwareUpdatePasswordField').hidden = false;
+    showUpdateError(sessionEnded ? 'The password session ended. Enter the admin password to continue.' : 'Enter the admin password to continue.');
     $('firmwareUpdatePassword').focus();
     return;
   }
@@ -5808,6 +6057,7 @@ window.addEventListener('beforeunload', event => {
   event.returnValue = '';
 });
 
+setAdminSession(storedAdminSession());
 renderPatrolEditor();
 activateSettingsSection(activeSettingsSection);
 activateView(activeView, false);
